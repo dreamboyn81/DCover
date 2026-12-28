@@ -1,0 +1,151 @@
+
+name: Import GameTDB Cover Packs
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_refresh:
+        description: "Overwrite existing covers"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout DCover
+        uses: actions/checkout@v4
+
+      - name: Download cover packs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p imports
+
+          gh release download cover-packs \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'GameTDB-wii_cover-US-*.zip' \
+            --dir imports
+
+          gh release download cover-packs \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'GameTDB-wii_cover-JA-*.zip' \
+            --dir imports
+
+          gh release download cover-packs \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'GameTDB-wii_cover-EN-*.zip' \
+            --dir imports
+
+          ls -lh imports/
+
+      - name: Extract and organize covers
+        env:
+          FORCE: ${{ inputs.force_refresh || 'false' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import zipfile
+          from pathlib import Path
+
+          packs = {
+              "US": "GameTDB-wii_cover-US-",
+              "JA": "GameTDB-wii_cover-JA-",
+              "EN": "GameTDB-wii_cover-"
+          }
+
+          force = os.environ.get("FORCE", "false").lower() == "true"
+
+          total = 0
+          skipped = 0
+          invalid = 0
+
+          for region, prefix in packs.items():
+              files = sorted(
+                  Path("imports").glob(prefix + "*.zip")
+              )
+
+              # EN filename must not match US or JA
+              if region == "EN":
+                  files = [
+                      p for p in files
+                      if "-EN-" in p.name
+                  ]
+
+              if len(files) != 1:
+                  raise RuntimeError(
+                      f"{region}: expected 1 ZIP, found {len(files)}"
+                  )
+
+              archive = files[0]
+              print(f"\nImporting {archive.name}")
+
+              with zipfile.ZipFile(archive) as z:
+                  for item in z.infolist():
+                      if item.is_dir():
+                          continue
+
+                      if not item.filename.lower().endswith(".png"):
+                          continue
+
+                      name = Path(item.filename).name
+
+                      if not name:
+                          continue
+
+                      target = (
+                          Path("wii/cover")
+                          / region
+                          / name
+                      )
+
+                      if target.exists() and not force:
+                          skipped += 1
+                          continue
+
+                      data = z.read(item)
+
+                      if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                          invalid += 1
+                          continue
+
+                      target.parent.mkdir(
+                          parents=True, exist_ok=True
+                      )
+                      target.write_bytes(data)
+                      total += 1
+
+              print(f"{region}: imported")
+
+          print("\n========== SUMMARY ==========")
+          print(f"Imported: {total}")
+          print(f"Skipped: {skipped}")
+          print(f"Invalid: {invalid}")
+
+          if total == 0 and skipped == 0:
+              raise RuntimeError("No valid covers imported")
+
+          PY
+
+      - name: Commit covers
+        run: |
+          rm -rf imports
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add wii/cover/
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Import GameTDB 2D cover packs"
+            git push
+          else
+            echo "No changes"
+          fi
