@@ -1,34 +1,34 @@
-名称: 网址连通性检查
+name: URL Connectivity Check
 
-触发:
-  手动触发:
-  定时:
-    - cron: "0 */6 * * *"   # 每 6 小时跑一次，UTC 时间
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *"
 
-任务:
-  检查:
-    运行环境: ubuntu-latest
-    超时分钟: 5
-    步骤:
-      - 名称: 用 curl 检查两个网址
-        运行: |
-          网址列表=(
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check URLs via curl
+        run: |
+          URLS=(
             "https://raw.githubusercontent.com/dolphin-emu/dolphin/master/Data/Sys/wiitdb-zh_CN.txt"
             "https://art.gametdb.com/wii/cover/US/RMGE01.png"
           )
-          失败=0
-          for 网址 in "${网址列表[@]}"; do
-            状态码=$(curl -sS -o /dev/null -L \
+          FAIL=0
+          for URL in "${URLS[@]}"; do
+            CODE=$(curl -sS -o /dev/null -L \
               --connect-timeout 10 --max-time 30 \
-              -w "%{http_code}" "$网址" 2>/dev/null)
-            耗时=$(curl -sS -o /dev/null -L \
+              -w "%{http_code}" "$URL" 2>/dev/null)
+            TIME=$(curl -sS -o /dev/null -L \
               --connect-timeout 10 --max-time 30 \
-              -w "%{time_total}" "$网址" 2>/dev/null)
-            if [ "$状态码" -ge 200 ] && [ "$状态码" -lt 400 ]; then
-              echo "✅ 正常 $状态码 ${耗时}s $网址"
+              -w "%{time_total}" "$URL" 2>/dev/null)
+            if [ "$CODE" -ge 200 ] && [ "$CODE" -lt 400 ]; then
+              echo "OK $CODE ${TIME}s $URL"
             else
-              echo "::error::❌ 异常 $状态码 $网址"
-              失败=1
+              echo "ERROR $CODE $URL"
+              FAIL=1
             fi
           done
-          exit $失败
+          exit $FAIL
