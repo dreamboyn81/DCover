@@ -1,16 +1,16 @@
 
-name: Sync GameTDB Covers
+name: Sync Dolphin Covers
 
 on:
   workflow_dispatch:
     inputs:
       regions:
-        description: "地区代码"
+        description: "Cover regions"
         required: true
-        default: "US,EN,JA,DE,FR,ES,IT,NL,PT,KO,ZHCN,ZHTW"
+        default: "US,EN,JA,DE,FR,ES,IT,NL,PT,KO"
         type: string
       force_refresh:
-        description: "强制重新下载已有封面"
+        description: "Redownload existing covers"
         required: true
         default: false
         type: boolean
@@ -35,10 +35,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download GameTDB covers
+      - name: Download Wii and GameCube covers
         env:
-          REGIONS: ${{ inputs.regions || 'US,EN,JA,DE,FR,ES,IT,NL,PT,KO,ZHCN,ZHTW' }}
-          FORCE_REFRESH: ${{ inputs.force_refresh || 'false' }}
+          REGIONS: ${{ inputs.regions || 'US,EN,JA,DE,FR,ES,IT,NL,PT,KO' }}
+          FORCE: ${{ inputs.force_refresh || 'false' }}
         run: |
           cat > download.py <<'PY'
           import os
@@ -49,8 +49,20 @@ jobs:
           from pathlib import Path
           from concurrent.futures import ThreadPoolExecutor, as_completed
 
-          DB_URL = "https://www.gametdb.com/wiitdb.txt?LANG=EN"
-          BASE_URL = "https://art.gametdb.com/wii/cover"
+          SOURCES = {
+              "Wii": (
+                  "https://raw.githubusercontent.com/"
+                  "dolphin-emu/dolphin/master/"
+                  "Data/Sys/wiitdb-en.txt"
+              ),
+              "GameCube": (
+                  "https://raw.githubusercontent.com/"
+                  "libretro/libretro-database/master/"
+                  "dat/Nintendo%20-%20GameCube.dat"
+              )
+          }
+
+          COVER_URL = "https://art.gametdb.com/wii/cover"
 
           REGIONS = [
               x.strip().upper()
@@ -58,20 +70,20 @@ jobs:
               if x.strip()
           ]
 
-          FORCE = os.environ.get("FORCE_REFRESH", "false").lower() == "true"
+          FORCE = os.environ.get("FORCE", "false").lower() == "true"
 
           HEADERS = {
-              "User-Agent": "Mozilla/5.0 DCover GitHub Actions"
+              "User-Agent": "Mozilla/5.0 DCover"
           }
 
-          def request_data(url):
-              for attempt in range(4):
+          def fetch(url):
+              for attempt in range(3):
                   try:
                       req = urllib.request.Request(
                           url, headers=HEADERS
                       )
                       with urllib.request.urlopen(
-                          req, timeout=40
+                          req, timeout=60
                       ) as response:
                           return response.read()
 
@@ -82,47 +94,61 @@ jobs:
                       time.sleep(2 ** attempt)
 
                   except Exception as e:
-                      print(f"Request error: {e}")
+                      print(f"Network error: {e}")
                       time.sleep(2 ** attempt)
 
               return None
 
-          # Database: plain text, NOT PNG
-          print("Downloading GameTDB database...")
+          # Wii database
+          print("Downloading Wii database...")
 
-          db = request_data(DB_URL)
+          wii_data = fetch(SOURCES["Wii"])
 
-          if not db:
-              raise RuntimeError(
-                  "Cannot download GameTDB database"
-              )
+          if not wii_data:
+              raise RuntimeError("Wii database download failed")
 
-          db_text = db.decode("utf-8-sig", errors="replace")
+          wii_text = wii_data.decode(
+              "utf-8-sig", errors="replace"
+          )
 
-          if "TITLES" not in db_text[:1000]:
-              raise RuntimeError(
-                  "Invalid database response: "
-                  + repr(db_text[:200])
-              )
-
-          game_ids = sorted(set(
-              re.findall(
-                  r"(?m)^([A-Z0-9]{6})\s*=",
-                  db_text
-              )
+          wii_ids = set(re.findall(
+              r"(?m)^([A-Z0-9]{6})\s*=",
+              wii_text
           ))
 
-          if not game_ids:
-              raise RuntimeError(
-                  "Database downloaded but no game IDs found"
-              )
+          if not wii_ids:
+              raise RuntimeError("No Wii IDs found")
 
-          print(f"Database size: {len(db)} bytes")
-          print(f"Found {len(game_ids)} game IDs")
+          print(f"Wii IDs: {len(wii_ids)}")
+
+          # GameCube database
+          print("Downloading GameCube database...")
+
+          gc_data = fetch(SOURCES["GameCube"])
+
+          if not gc_data:
+              raise RuntimeError("GameCube database download failed")
+
+          gc_text = gc_data.decode(
+              "utf-8-sig", errors="replace"
+          )
+
+          gc_ids = set(re.findall(
+              r'(?m)^\s*serial\s+"([A-Z0-9]{6})"',
+              gc_text
+          ))
+
+          if not gc_ids:
+              raise RuntimeError("No GameCube IDs found")
+
+          print(f"GameCube IDs: {len(gc_ids)}")
+
+          # Merge IDs
+          game_ids = sorted(wii_ids | gc_ids)
+
+          print(f"Total unique IDs: {len(game_ids)}")
           print(f"Regions: {REGIONS}")
-          print(f"Force refresh: {FORCE}")
 
-          # Covers: PNG validation
           def download_cover(region, game_id):
               path = (
                   Path("wii/cover")
@@ -133,8 +159,9 @@ jobs:
               if path.exists() and not FORCE:
                   return "skipped"
 
-              url = f"{BASE_URL}/{region}/{game_id}.png"
-              data = request_data(url)
+              url = f"{COVER_URL}/{region}/{game_id}.png"
+
+              data = fetch(url)
 
               if not data:
                   return "missing"
@@ -145,11 +172,10 @@ jobs:
               path.parent.mkdir(
                   parents=True, exist_ok=True
               )
+
               path.write_bytes(data)
 
               return "success"
-
-          total = len(game_ids) * len(REGIONS)
 
           counts = {
               "success": 0,
@@ -159,14 +185,19 @@ jobs:
               "error": 0
           }
 
-          print(f"Total tasks: {total}")
+          tasks = [
+              (region, game_id)
+              for region in REGIONS
+              for game_id in game_ids
+          ]
+
+          print(f"Total tasks: {len(tasks)}")
 
           with ThreadPoolExecutor(max_workers=8) as pool:
-              futures = [
-                  pool.submit(download_cover, region, gid)
-                  for region in REGIONS
-                  for gid in game_ids
-              ]
+              futures = {
+                  pool.submit(download_cover, region, gid): (region, gid)
+                  for region, gid in tasks
+              }
 
               for i, future in enumerate(
                   as_completed(futures), 1
@@ -176,17 +207,21 @@ jobs:
                       counts[result] += 1
                   except Exception as e:
                       counts["error"] += 1
-                      print(f"Task error: {e}")
+                      print(f"Error: {e}")
 
                   if i % 500 == 0:
-                      print(f"Progress: {i}/{total}")
+                      print(f"Progress: {i}/{len(tasks)}")
 
           print("\n========== SUMMARY ==========")
+          print(f"Wii IDs: {len(wii_ids)}")
+          print(f"GameCube IDs: {len(gc_ids)}")
+          print(f"Total IDs: {len(game_ids)}")
+
           for key, value in counts.items():
               print(f"{key}: {value}")
 
           if counts["success"] == 0 and counts["skipped"] == 0:
-              raise RuntimeError("No valid covers available")
+              raise RuntimeError("No covers downloaded")
 
           PY
 
@@ -201,8 +236,8 @@ jobs:
           git add wii/cover/
 
           if ! git diff --cached --quiet; then
-            git commit -m "Update GameTDB covers"
+            git commit -m "Update Dolphin covers"
             git push
           else
-            echo "No cover changes"
+            echo "No changes"
           fi
